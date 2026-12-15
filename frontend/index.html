@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GraphiteRx — Healthcare Procurement Marketplace</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- ── Auth Screen ─────────────────────────────────────────────────────── -->
+  <div id="auth-view" class="auth-wrapper">
+    <div class="auth-shell">
+      <div class="auth-brand-panel">
+        <div class="brand-logo large">
+          <span class="brand-mark">G</span>
+          <span>Graphite<span class="brand-rx">Rx</span></span>
+        </div>
+        <h1>Smart Healthcare Supply Procurement</h1>
+        <p class="auth-lead">
+          Direct, contract-compliant purchasing across verified suppliers — personalized to your facility's formulary, order cadence, and browsing activity.
+        </p>
+        <div class="auth-pillars">
+          <div class="pillar">
+            <span class="pillar-icon">✓</span>
+            <div>
+              <strong>Contract &amp; Eligibility Enforced</strong>
+              <span>Every SKU validated against supplier &amp; facility rules</span>
+            </div>
+          </div>
+          <div class="pillar">
+            <span class="pillar-icon">⚡</span>
+            <div>
+              <strong>Real-Time Restock Intelligence</strong>
+              <span>Recommendations adapt instantly as you search, view, and order</span>
+            </div>
+          </div>
+          <div class="pillar">
+            <span class="pillar-icon">🏥</span>
+            <div>
+              <strong>500+ Facilities • 1,000 Contracted SKUs</strong>
+              <span>Hospitals, Clinics, and Pharmacies on one unified marketplace</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="auth-form-panel">
+        <div class="auth-tabs">
+          <button id="tab-signin" class="auth-tab active" type="button">Sign In (Existing ID)</button>
+          <button id="tab-register" class="auth-tab" type="button">Create New Facility</button>
+        </div>
+
+        <!-- Existing Login Form -->
+        <form id="signin-form" class="auth-form">
+          <h2>Sign in to your facility</h2>
+          <p class="muted">Enter your Facility ID (e.g. <code>O0001</code>) or User ID (e.g. <code>U_O0001</code>).</p>
+
+          <label class="field-label" for="login-id-input">Facility or User ID</label>
+          <input id="login-id-input" class="input" type="text" placeholder="e.g. U_O0042 or O0042" required />
+
+          <div class="quick-picks">
+            <span class="muted">Quick try:</span>
+            <button type="button" class="chip-btn" data-quick-id="O0001">Hospital O0001</button>
+            <button type="button" class="chip-btn" data-quick-id="O0042">O0042</button>
+            <button type="button" class="chip-btn" data-quick-id="O0101">O0101</button>
+          </div>
+
+          <div id="signin-error" class="form-error hidden"></div>
+          <button type="submit" class="btn btn-primary btn-block">Sign In to GraphiteRx</button>
+        </form>
+
+        <!-- New Facility Registration Form -->
+        <form id="register-form" class="auth-form hidden">
+          <h2>Register new healthcare facility</h2>
+          <p class="muted">Create a persistent facility ID so your searches, views, and orders personalize your storefront on every login.</p>
+
+          <label class="field-label" for="reg-org-id">New Facility ID (save this to log back in)</label>
+          <input id="reg-org-id" class="input" type="text" placeholder="e.g. O0501" required />
+
+          <div class="grid-3">
+            <div>
+              <label class="field-label" for="reg-type">Facility Type</label>
+              <select id="reg-type" class="input">
+                <option value="Hospital">Hospital</option>
+                <option value="Clinic">Clinic</option>
+                <option value="Pharmacy">Pharmacy</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="reg-region">Region</label>
+              <select id="reg-region" class="input">
+                <option value="Northeast">Northeast</option>
+                <option value="Midwest">Midwest</option>
+                <option value="South">South</option>
+                <option value="West">West</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="reg-size">Size</label>
+              <select id="reg-size" class="input">
+                <option value="Small">Small</option>
+                <option value="Medium" selected>Medium</option>
+                <option value="Large">Large</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="field-label">Primary Supply Categories (Optional)</label>
+          <div id="reg-categories" class="cat-checkboxes"></div>
+
+          <div id="register-error" class="form-error hidden"></div>
+          <button type="submit" class="btn btn-primary btn-block">Create Account &amp; Enter Marketplace</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Main Marketplace Shell ───────────────────────────────────────────── -->
+  <div id="app-view" class="hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <button id="nav-logo" class="brand-logo" type="button" title="GraphiteRx Home">
+          <span class="brand-mark">G</span>
+          <span>Graphite<span class="brand-rx">Rx</span></span>
+        </button>
+
+        <div id="deliver-pill" class="deliver-pill">
+          <span class="deliver-sub">Delivering to</span>
+          <strong id="deliver-org">—</strong>
+        </div>
+
+        <form id="search-form" class="search-bar">
+          <input id="search-input" type="text" placeholder="Search contracted supplies, SKU (e.g. I0500), category, or supplier..." />
+          <button type="submit" class="search-submit">Search</button>
+        </form>
+
+        <div class="nav-actions">
+          <button id="nav-orders" class="nav-btn" type="button">Orders</button>
+          <button id="nav-cart" class="nav-btn nav-cart-btn" type="button">
+            Cart <span id="cart-badge" class="badge">0</span>
+          </button>
+          <button id="nav-settings" class="nav-btn icon-btn" type="button" title="Engine &amp; Contract Settings">⚙</button>
+          <button id="nav-signout" class="nav-btn nav-signout" type="button">Switch Account</button>
+        </div>
+      </div>
+
+      <nav id="category-bar" class="category-bar">
+        <div class="category-bar-inner">
+          <div id="category-pills" class="category-pills"></div>
+          <div class="compliance-pill">
+            <span class="dot-green"></span>
+            <span id="eligible-counter">Contract Verified</span>
+          </div>
+        </div>
+      </nav>
+    </header>
+
+    <main id="main-content" class="container"></main>
+  </div>
+
+  <!-- ── Slide-over Cart Drawer ───────────────────────────────────────────── -->
+  <div id="cart-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="cart-drawer" class="drawer hidden">
+    <div class="drawer-header">
+      <h3>Procurement Cart</h3>
+      <button id="close-cart" class="icon-close" type="button">✕</button>
+    </div>
+    <div id="cart-items" class="drawer-body"></div>
+    <div class="drawer-footer">
+      <div class="subtotal-row">
+        <span>Order Subtotal</span>
+        <strong id="cart-subtotal">$0.00</strong>
+      </div>
+      <button id="place-order-btn" class="btn btn-primary btn-block" type="button">Place Procurement Order</button>
+    </div>
+  </aside>
+
+  <!-- ── Subtle Settings Modal ────────────────────────────────────────────── -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="drawer-header">
+        <h3>Personalization &amp; Contract Settings</h3>
+        <button id="close-settings" class="icon-close" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="model-select">Active Recommendation Engine</label>
+        <select id="model-select" class="input"></select>
+
+        <label class="field-label" style="margin-top:14px;">Blocked Suppliers (Contractual Restriction Test)</label>
+        <div id="blocked-suppliers-box" class="supplier-grid"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="reset-policy-btn" class="btn btn-ghost" type="button">Reset Rules</button>
+        <button id="save-settings-btn" class="btn btn-primary" type="button">Apply &amp; Refresh</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
