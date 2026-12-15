@@ -167,9 +167,57 @@ class RuntimeStore:
             "created_at": now_iso,
         }
 
+    def log_live_events_batch(
+        self,
+        organization_id: str,
+        items: List[Dict[str, Any]],
+        date_str: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Atomically insert multiple live events in a single SQLite transaction."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        event_date = date_str or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        created: List[Dict[str, Any]] = []
+        rows_to_insert = []
+        for entry in items:
+            event_type = entry["event_type"]
+            qty = float(entry.get("quantity", 1.0))
+            price = float(entry.get("unit_price_usd", 0.0))
+            event_id = f"LIVE_{uuid.uuid4().hex[:10].upper()}"
+            total_usd = round(qty * price, 2) if event_type == "purchase" else None
+            qty_val = qty if event_type == "purchase" else None
+            price_val = price if event_type == "purchase" else None
+            rows_to_insert.append(
+                (event_id, event_date, organization_id, entry["item_id"], event_type, qty_val, price_val, total_usd, now_iso)
+            )
+            created.append(
+                {
+                    "event_id": event_id,
+                    "date": event_date,
+                    "organization_id": organization_id,
+                    "item_id": entry["item_id"],
+                    "event_type": event_type,
+                    "quantity": qty_val,
+                    "unit_price_usd": price_val,
+                    "total_usd": total_usd,
+                    "created_at": now_iso,
+                }
+            )
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO live_events
+                (event_id, date, organization_id, item_id, event_type, quantity, unit_price_usd, total_usd, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows_to_insert,
+            )
+        return created
+
     def get_live_events_df(self, products: pd.DataFrame, organizations: pd.DataFrame) -> pd.DataFrame:
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM live_events ORDER BY created_at ASC").fetchall()
+            rows = conn.execute(
+                "SELECT rowid AS _live_rowid, * FROM live_events ORDER BY rowid ASC"
+            ).fetchall()
         if not rows:
             return pd.DataFrame()
         df = pd.DataFrame([dict(r) for r in rows])
@@ -190,6 +238,19 @@ class RuntimeStore:
         df["transaction_id"] = df["event_id"].where(df["event_type"] == "purchase", None)
         df["event_weight"] = df["event_type"].map(EVENT_WEIGHTS).fillna(1.0)
         return df
+
+    def get_state_revision(self) -> tuple:
+        """Return a lightweight fingerprint detecting any event or org-profile change."""
+        with self._connect() as conn:
+            ev_row = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(MAX(rowid), 0) AS mx FROM live_events"
+            ).fetchone()
+            org_rows = conn.execute(
+                "SELECT organization_id, organization_type, region, size, preferred_categories_json "
+                "FROM registered_orgs ORDER BY organization_id"
+            ).fetchall()
+        reg_sig = tuple(tuple(r) for r in org_rows)
+        return (int(ev_row["cnt"]), int(ev_row["mx"]), reg_sig)
 
     def clear_live_events(self) -> int:
         with self._connect() as conn:

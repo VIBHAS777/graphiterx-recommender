@@ -496,7 +496,19 @@ def _render_header(engine: RecommenderEngine, org_info: Optional[Dict[str, Any]]
             st.write("")
             st.write("")
             if st.button("Apply Policy", use_container_width=True, key="hdr_apply_policy"):
-                engine.store.save_policy(EligibilityPolicy(blocked_suppliers=set(blocked)))
+                engine.store.save_policy(
+                    EligibilityPolicy(
+                        blocked_suppliers=set(blocked),
+                        restricted_categories=set(cur_pol.restricted_categories),
+                        out_of_stock_items=set(cur_pol.out_of_stock_items),
+                        max_unit_price_usd=cur_pol.max_unit_price_usd,
+                        allowed_suppliers_only=(
+                            set(cur_pol.allowed_suppliers_only)
+                            if cur_pol.allowed_suppliers_only is not None
+                            else None
+                        ),
+                    )
+                )
                 st.rerun()
 
 
@@ -505,17 +517,24 @@ def _render_home(engine: RecommenderEngine, org_info: Optional[Dict[str, Any]]) 
     cs_profile = st.session_state.cold_start_profile
     policy = engine.store.get_policy()
     selected_cat = st.session_state.selected_category
+    all_cats = set(engine.bundle.products["category"].unique())
 
-    # Apply optional category filter on top of contract policy
+    # Intersect selected category with saved policy restrictions & preserve allowlist
+    effective_restricted = (
+        set(policy.restricted_categories) | (all_cats - {selected_cat})
+        if selected_cat != "All"
+        else set(policy.restricted_categories)
+    )
     display_policy = EligibilityPolicy(
-        blocked_suppliers=policy.blocked_suppliers,
-        restricted_categories=(
-            set(engine.bundle.products["category"].unique()) - {selected_cat}
-            if selected_cat != "All"
-            else policy.restricted_categories
-        ),
-        out_of_stock_items=policy.out_of_stock_items,
+        blocked_suppliers=set(policy.blocked_suppliers),
+        restricted_categories=effective_restricted,
+        out_of_stock_items=set(policy.out_of_stock_items),
         max_unit_price_usd=policy.max_unit_price_usd,
+        allowed_suppliers_only=(
+            set(policy.allowed_suppliers_only)
+            if policy.allowed_suppliers_only is not None
+            else None
+        ),
     )
 
     if org_info:
@@ -680,7 +699,7 @@ def _render_product_detail(engine: RecommenderEngine) -> None:
         cold_start_profile=st.session_state.cold_start_profile,
         log_impression=True,
     )
-    st.markdown("### Customers who bought this also bought")
+    st.markdown("### Related & frequently co-viewed supplies")
     if anchor_resp["recommendations"]:
         cols = st.columns(4)
         for idx, item in enumerate(anchor_resp["recommendations"]):
@@ -781,22 +800,27 @@ def _render_cart(engine: RecommenderEngine) -> None:
         if not org_id:
             st.warning("New onboarding accounts cannot persist orders yet — sign in with an existing facility ID.")
         else:
-            last_sku = None
-            for sku, qty in list(cart.items()):
-                price = float(prod_lookup[sku]["reference_price_usd"])
-                engine.log_event(
-                    organization_id=org_id,
-                    item_id=sku,
-                    event_type="purchase",
-                    quantity=float(qty),
-                    unit_price_usd=price,
-                )
-                last_sku = sku
-            st.session_state.cart = {}
-            st.session_state.last_viewed_anchor = last_sku
-            st.session_state.page = "home"
-            st.session_state.toast_msg = "Procurement order confirmed! Your homepage recommendations have updated."
-            st.rerun()
+            eligible_set = get_eligible_item_set(engine.bundle.products, engine.store.get_policy())
+            ineligible = [s for s in cart if s not in eligible_set]
+            if ineligible:
+                st.error(f"Cannot place order: {', '.join(ineligible)} restricted/out of stock under current rules.")
+            else:
+                batch = [
+                    {
+                        "item_id": sku,
+                        "event_type": "purchase",
+                        "quantity": float(qty),
+                        "unit_price_usd": float(prod_lookup[sku]["reference_price_usd"]),
+                    }
+                    for sku, qty in list(cart.items())
+                ]
+                engine.log_events_batch(organization_id=org_id, items=batch)
+                last_sku = batch[-1]["item_id"]
+                st.session_state.cart = {}
+                st.session_state.last_viewed_anchor = last_sku
+                st.session_state.page = "home"
+                st.session_state.toast_msg = "Procurement order confirmed! Your homepage recommendations have updated."
+                st.rerun()
 
 
 def _render_orders(engine: RecommenderEngine) -> None:

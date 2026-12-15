@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from src.config import ARTIFACTS_DIR, BASE_DIR, DEFAULT_TOP_K
-from src.pipeline import MODEL_LABELS, RecommenderEngine, load_benchmark_results
+from src.pipeline import MODEL_LABELS, RecommenderEngine, load_benchmark_results, normalize_org_id
 from src.rules import EligibilityPolicy, get_eligible_item_set
 
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -20,7 +19,7 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 app = FastAPI(
     title="GraphiteRx Marketplace & Three-Generation Recommender API",
     description="Serving API and bespoke GraphiteRx B2B Marketplace UI.",
-    version="1.1.0",
+    version="1.2.0",
 )
 
 
@@ -48,10 +47,17 @@ class RegisterOrgRequest(BaseModel):
     preferred_categories: List[str] = Field(default_factory=list)
 
 
+class UpdateOrgRequest(BaseModel):
+    organization_type: str = "Hospital"
+    region: str = "Northeast"
+    size: str = "Medium"
+    preferred_categories: List[str] = Field(default_factory=list)
+
+
 class RecommendRequest(BaseModel):
     model_key: str = "approach_a_lgbm"
     organization_id: Optional[str] = None
-    top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=50)
+    top_k: StrictInt = Field(default=DEFAULT_TOP_K, ge=1, le=50)
     mode: str = "dashboard"
     anchor_item_id: Optional[str] = None
     cold_start_profile: Optional[ColdStartProfile] = None
@@ -62,17 +68,17 @@ class EventRequest(BaseModel):
     organization_id: str
     item_id: str
     event_type: str = Field(..., pattern="^(view|search_result_click|cart_add|purchase)$")
-    quantity: float = 1.0
+    quantity: float = Field(default=1.0, gt=0)
 
 
 class CheckoutItem(BaseModel):
     item_id: str
-    quantity: float = Field(default=1.0, ge=1.0)
+    quantity: float = Field(default=1.0, gt=0)
 
 
 class CheckoutRequest(BaseModel):
     organization_id: str
-    items: List[CheckoutItem]
+    items: List[CheckoutItem] = Field(..., min_length=1)
 
 
 class FeedbackRequest(BaseModel):
@@ -109,6 +115,26 @@ def _human_reason(item: Dict[str, Any]) -> str:
     if "twotower" in src:
         return "Matched to facility profile"
     return "Recommended for your facility"
+
+
+def _intersect_category_policy(
+    base_policy: EligibilityPolicy, category: str, all_categories: set
+) -> EligibilityPolicy:
+    if category != "All":
+        effective_restricted = set(base_policy.restricted_categories) | (all_categories - {category})
+    else:
+        effective_restricted = set(base_policy.restricted_categories)
+    return EligibilityPolicy(
+        blocked_suppliers=set(base_policy.blocked_suppliers),
+        restricted_categories=effective_restricted,
+        out_of_stock_items=set(base_policy.out_of_stock_items),
+        max_unit_price_usd=base_policy.max_unit_price_usd,
+        allowed_suppliers_only=(
+            set(base_policy.allowed_suppliers_only)
+            if base_policy.allowed_suppliers_only is not None
+            else None
+        ),
+    )
 
 
 if FRONTEND_DIR.exists():
@@ -149,11 +175,11 @@ def list_organizations(limit: int = 550) -> List[Dict[str, Any]]:
 def login(req: LoginRequest) -> Dict[str, Any]:
     engine = get_engine()
     engine.refresh_live_state()
-    token = req.user_or_org_id.strip().upper()
-    if token.startswith("U_"):
-        token = token[2:]
+    norm_id = normalize_org_id(req.user_or_org_id)
+    if not norm_id:
+        raise HTTPException(status_code=400, detail="Facility or User ID is required.")
     orgs = engine.get_all_organizations_df()
-    match = orgs[orgs["organization_id"] == token]
+    match = orgs[orgs["organization_id"] == norm_id]
     if match.empty:
         raise HTTPException(status_code=404, detail=f"Account '{req.user_or_org_id}' not found.")
     row = match.iloc[0].to_dict()
@@ -163,11 +189,41 @@ def login(req: LoginRequest) -> Dict[str, Any]:
 @app.post("/auth/register")
 def register(req: RegisterOrgRequest) -> Dict[str, Any]:
     engine = get_engine()
-    clean_id = req.organization_id.strip().upper()
-    if clean_id.startswith("U_"):
-        clean_id = clean_id[2:]
+    clean_id = normalize_org_id(req.organization_id)
     if not clean_id:
         raise HTTPException(status_code=400, detail="Facility ID cannot be empty.")
+
+    orgs = engine.get_all_organizations_df()
+    if clean_id in set(orgs["organization_id"].tolist()):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Facility '{clean_id}' already exists. Sign in instead or use PUT /organizations/{clean_id} to update.",
+        )
+
+    rec = engine.register_organization(
+        organization_id=clean_id,
+        organization_type=req.organization_type,
+        region=req.region,
+        size=req.size,
+        preferred_categories=req.preferred_categories,
+    )
+    return {"organization": rec}
+
+
+@app.put("/organizations/{organization_id}")
+def update_organization(organization_id: str, req: UpdateOrgRequest) -> Dict[str, Any]:
+    engine = get_engine()
+    clean_id = normalize_org_id(organization_id)
+    if not clean_id:
+        raise HTTPException(status_code=400, detail="Invalid organization_id.")
+    if clean_id in set(engine.bundle.organizations["organization_id"].tolist()):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Base organization '{clean_id}' profile cannot be overwritten.",
+        )
+    orgs = engine.get_all_organizations_df()
+    if clean_id not in set(orgs["organization_id"].tolist()):
+        raise HTTPException(status_code=404, detail=f"Organization '{clean_id}' not found.")
     rec = engine.register_organization(
         organization_id=clean_id,
         organization_type=req.organization_type,
@@ -182,10 +238,14 @@ def register(req: RegisterOrgRequest) -> Dict[str, Any]:
 def catalog_metadata() -> Dict[str, Any]:
     engine = get_engine()
     prods = engine.bundle.products
+    existing_ids = set(engine.get_all_organizations_df()["organization_id"].tolist())
+    n = len(existing_ids) + 1
+    while f"O{n:04d}" in existing_ids:
+        n += 1
     return {
         "categories": sorted(prods["category"].unique().tolist()),
         "suppliers": sorted(prods["supplier_id"].unique().tolist()),
-        "next_suggested_org_id": f"O{len(engine.get_all_organizations_df()) + 1:04d}",
+        "next_suggested_org_id": f"O{n:04d}",
         "models": MODEL_LABELS,
     }
 
@@ -202,23 +262,22 @@ def get_storefront(
     if model_key not in MODEL_LABELS:
         raise HTTPException(status_code=400, detail=f"Unknown model_key: {model_key}")
 
+    norm_oid = normalize_org_id(organization_id)
+    if not norm_oid:
+        raise HTTPException(status_code=400, detail="Invalid organization_id.")
+
     orgs = engine.get_all_organizations_df()
-    match = orgs[orgs["organization_id"] == organization_id.upper()]
+    match = orgs[orgs["organization_id"] == norm_oid]
     if match.empty:
         raise HTTPException(status_code=404, detail=f"Organization '{organization_id}' not found.")
     org_info = match.iloc[0].to_dict()
 
+    all_cats = set(engine.bundle.products["category"].unique().tolist())
+    if category != "All" and category not in all_cats:
+        raise HTTPException(status_code=400, detail=f"Unknown category: {category}")
+
     base_policy = engine.store.get_policy()
-    if category != "All":
-        restricted = set(engine.bundle.products["category"].unique()) - {category}
-        display_policy = EligibilityPolicy(
-            blocked_suppliers=base_policy.blocked_suppliers,
-            restricted_categories=restricted,
-            out_of_stock_items=base_policy.out_of_stock_items,
-            max_unit_price_usd=base_policy.max_unit_price_usd,
-        )
-    else:
-        display_policy = base_policy
+    display_policy = _intersect_category_policy(base_policy, category, all_cats)
 
     rec_resp = engine.recommend(
         model_key=model_key,
@@ -231,7 +290,6 @@ def get_storefront(
     for item in rec_resp["recommendations"]:
         item["reason_label"] = _human_reason(item)
 
-    # Buy it again (recent repeat purchases for this org)
     hist = engine.get_org_history(org_info["organization_id"], limit=150)
     eligible_set = get_eligible_item_set(engine.bundle.products, display_policy)
     prod_lookup = engine.bundle.products.set_index("item_id").to_dict(orient="index")
@@ -251,19 +309,18 @@ def get_storefront(
                 "category": p["category"],
                 "supplier_id": p["supplier_id"],
                 "reference_price_usd": float(p["reference_price_usd"]),
-                "price_tier": p["price_tier"],
+                "price_tier": str(p["price_tier"]),
                 "reason_label": "Previously ordered by your facility",
             }
         )
 
-    # Inspired by recent activity
     resolved_anchor = anchor_item_id
     if not resolved_anchor and not hist.empty:
         resolved_anchor = str(hist.iloc[0]["item_id"])
 
     inspired_anchor = None
     inspired_items: List[Dict[str, Any]] = []
-    if resolved_anchor and resolved_anchor in prod_lookup:
+    if resolved_anchor and resolved_anchor in prod_lookup and eligible_set:
         ap = prod_lookup[resolved_anchor]
         inspired_anchor = {
             "item_id": resolved_anchor,
@@ -316,7 +373,7 @@ def get_product_detail(
 
     anchor_resp = engine.recommend(
         model_key="approach_a_hybrid",
-        organization_id=organization_id,
+        organization_id=normalize_org_id(organization_id),
         top_k=4,
         mode="product_anchor",
         anchor_item_id=item_id,
@@ -324,7 +381,7 @@ def get_product_detail(
         log_impression=True,
     )
     for r in anchor_resp["recommendations"]:
-        r["reason_label"] = "Customers also purchased"
+        r["reason_label"] = "Related & frequently co-viewed"
 
     return {
         "product": prod,
@@ -366,7 +423,8 @@ def search_catalog(
 @app.get("/orders/{organization_id}")
 def get_orders(organization_id: str, limit: int = 40) -> Dict[str, Any]:
     engine = get_engine()
-    hist = engine.get_org_history(organization_id.upper(), limit=200)
+    norm_oid = normalize_org_id(organization_id) or organization_id
+    hist = engine.get_org_history(norm_oid, limit=200)
     orders = hist[hist["event_type"] == "purchase"].head(limit).copy()
     if orders.empty:
         return {"orders": []}
@@ -389,20 +447,38 @@ def get_orders(organization_id: str, limit: int = 40) -> Dict[str, Any]:
 @app.post("/checkout")
 def checkout(req: CheckoutRequest) -> Dict[str, Any]:
     engine = get_engine()
+    engine.refresh_live_state()
+
+    norm_oid = normalize_org_id(req.organization_id)
+    orgs = engine.get_all_organizations_df()
+    if not norm_oid or norm_oid not in set(orgs["organization_id"].tolist()):
+        raise HTTPException(status_code=404, detail=f"Organization '{req.organization_id}' not found.")
+
     prod_lookup = engine.bundle.products.set_index("item_id").to_dict(orient="index")
-    logged = []
+    policy = engine.store.get_policy()
+    eligible_set = get_eligible_item_set(engine.bundle.products, policy)
+
+    # Validate ALL lines before committing ANY line
+    batch_items: List[Dict[str, Any]] = []
     for item in req.items:
         if item.item_id not in prod_lookup:
             raise HTTPException(status_code=404, detail=f"Unknown item_id: {item.item_id}")
+        if item.item_id not in eligible_set:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Item '{item.item_id}' is ineligible or out of stock under active procurement policy.",
+            )
         price = float(prod_lookup[item.item_id]["reference_price_usd"])
-        ev = engine.log_event(
-            organization_id=req.organization_id.upper(),
-            item_id=item.item_id,
-            event_type="purchase",
-            quantity=item.quantity,
-            unit_price_usd=price,
+        batch_items.append(
+            {
+                "item_id": item.item_id,
+                "event_type": "purchase",
+                "quantity": float(item.quantity),
+                "unit_price_usd": price,
+            }
         )
-        logged.append(ev)
+
+    logged = engine.log_events_batch(organization_id=norm_oid, items=batch_items)
     return {"status": "order_placed", "orders": logged}
 
 
@@ -417,29 +493,40 @@ def recommend(req: RecommendRequest) -> Dict[str, Any]:
     engine = get_engine()
     if req.model_key not in MODEL_LABELS:
         raise HTTPException(status_code=400, detail=f"Unknown model_key: {req.model_key}")
-    return engine.recommend(
-        model_key=req.model_key,
-        organization_id=req.organization_id,
-        top_k=req.top_k,
-        mode=req.mode,
-        anchor_item_id=req.anchor_item_id,
-        cold_start_profile=req.cold_start_profile.model_dump() if req.cold_start_profile else None,
-        log_impression=req.log_impression,
-    )
+    try:
+        return engine.recommend(
+            model_key=req.model_key,
+            organization_id=req.organization_id,
+            top_k=int(req.top_k),
+            mode=req.mode,
+            anchor_item_id=req.anchor_item_id,
+            cold_start_profile=req.cold_start_profile.model_dump() if req.cold_start_profile else None,
+            log_impression=req.log_impression,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/events")
 def log_event(req: EventRequest) -> Dict[str, Any]:
     engine = get_engine()
+    engine.refresh_live_state()
+
+    norm_oid = normalize_org_id(req.organization_id)
+    orgs = engine.get_all_organizations_df()
+    if not norm_oid or norm_oid not in set(orgs["organization_id"].tolist()):
+        raise HTTPException(status_code=404, detail=f"Unknown organization_id: {req.organization_id}")
+
     prod_rows = engine.bundle.products[engine.bundle.products["item_id"] == req.item_id]
     if prod_rows.empty:
         raise HTTPException(status_code=404, detail=f"Unknown item_id: {req.item_id}")
+
     price = float(prod_rows.iloc[0]["reference_price_usd"])
     ev = engine.log_event(
-        organization_id=req.organization_id.upper(),
+        organization_id=norm_oid,
         item_id=req.item_id,
         event_type=req.event_type,
-        quantity=req.quantity,
+        quantity=float(req.quantity),
         unit_price_usd=price,
     )
     return {"status": "logged", "event": ev}

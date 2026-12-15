@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -459,22 +459,36 @@ class GenerativeOneRecRecommender:
         idx_to_item: Dict[int, str],
         top_n: int = 50,
         beam_size: int = 30,
+        eligible_items: Optional[Set[str]] = None,
     ) -> List[Tuple[str, float, Dict]]:
-        """Generate recommendations for org_id and pad tail with popularity fallback if needed."""
-        org_ev = events_history[events_history["organization_id"] == org_id].sort_values(
-            ["date", "event_id"]
-        )
+        """Generate recommendations for org_id preserving true event order and padding eligible tail."""
+        if eligible_items is not None and not eligible_items:
+            return []
+
+        org_ev = events_history[events_history["organization_id"] == org_id]
+        if "_seq_order" in org_ev.columns:
+            org_ev = org_ev.sort_values(["date", "_seq_order"], kind="mergesort")
+        else:
+            # Preserve incoming chronological row order rather than sorting UUID event_ids alphabetically
+            org_ev = org_ev.sort_values(["date"], kind="mergesort")
         seq = list(zip(org_ev["item_id"].tolist(), org_ev["event_type"].tolist()))
 
-        generated = self.generate_top_k(seq, beam_size=beam_size, top_n=top_n)
+        raw_generated = self.generate_top_k(seq, beam_size=beam_size, top_n=max(top_n, beam_size))
+        generated = [
+            entry
+            for entry in raw_generated
+            if eligible_items is None or entry[0] in eligible_items
+        ][:top_n]
         seen = {x[0] for x in generated}
 
-        # Metadata / popularity fallback for remaining tail or cold-start organizations
+        # Metadata / popularity fallback for remaining tail or heavily restricted catalogues
         if len(generated) < top_n:
             pop_order = np.argsort(-snapshot.item_popularity)
             for idx in pop_order:
                 item_id = idx_to_item[int(idx)]
                 if item_id in seen:
+                    continue
+                if eligible_items is not None and item_id not in eligible_items:
                     continue
                 seen.add(item_id)
                 generated.append(

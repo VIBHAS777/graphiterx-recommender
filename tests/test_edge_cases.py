@@ -179,17 +179,16 @@ def test_product_anchor_approved_alternatives_and_invalid_anchor(isolated_engine
         alt_tier = prods.loc[prods["item_id"] == alt["item_id"], "price_tier"].iloc[0]
         assert alt_tier == anchor_row["price_tier"]
 
-    # Unknown anchor SKU handled gracefully
-    bad_anchor = isolated_engine.recommend(
-        model_key="approach_a_hybrid",
-        organization_id="O0001",
-        top_k=5,
-        mode="product_anchor",
-        anchor_item_id="NONEXISTENT_SKU",
-        log_impression=False,
-    )
-    assert bad_anchor["approved_alternatives"] == []
-    assert bad_anchor["rule_violations"] == 0
+    # Unknown anchor SKU raises ValueError on engine
+    with pytest.raises(ValueError):
+        isolated_engine.recommend(
+            model_key="approach_a_hybrid",
+            organization_id="O0001",
+            top_k=5,
+            mode="product_anchor",
+            anchor_item_id="NONEXISTENT_SKU",
+            log_impression=False,
+        )
 
 
 def test_cross_hospital_privacy_and_isolation(isolated_engine):
@@ -249,18 +248,23 @@ def test_api_edge_cases_and_validation(isolated_client):
     r_bad_login = isolated_client.post("/auth/login", json={"user_or_org_id": "DOES_NOT_EXIST"})
     assert r_bad_login.status_code == 404
 
-    # Re-registering same facility updates cleanly without 500
+    # Duplicate registration -> 409 Conflict; deliberate profile update via PUT -> 200
     r_reg1 = isolated_client.post(
         "/auth/register",
         json={"organization_id": "O0888", "organization_type": "Clinic", "region": "South", "size": "Small"},
     )
     assert r_reg1.status_code == 200
-    r_reg2 = isolated_client.post(
+    r_reg_dup = isolated_client.post(
         "/auth/register",
         json={"organization_id": "u_o0888", "organization_type": "Hospital", "region": "West", "size": "Large"},
     )
-    assert r_reg2.status_code == 200
-    assert r_reg2.json()["organization"]["organization_type"] == "Hospital"
+    assert r_reg_dup.status_code == 409
+    r_upd = isolated_client.put(
+        "/organizations/O0888",
+        json={"organization_type": "Hospital", "region": "West", "size": "Large"},
+    )
+    assert r_upd.status_code == 200
+    assert r_upd.json()["organization"]["organization_type"] == "Hospital"
 
     # Storefront for unknown org -> 404
     assert isolated_client.get("/storefront/UNKNOWN_ORG").status_code == 404

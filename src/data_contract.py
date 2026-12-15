@@ -12,6 +12,7 @@ import pandas as pd
 from src.config import (
     DATA_PATH,
     EVENT_WEIGHTS,
+    TEST_END_DATE,
     TEST_START_DATE,
     TRAIN_END_DATE,
     VAL_END_DATE,
@@ -37,11 +38,10 @@ class DataBundle:
 
 
 def load_and_clean_events(data_path: Path = DATA_PATH) -> pd.DataFrame:
-    """Load raw CSV, deduplicate events, normalize identifiers/types, and sort chronologically."""
+    """Load raw CSV, validate required fields, deduplicate events, and sort chronologically."""
     df = pd.read_csv(data_path)
 
-    # Normalize string identifiers
-    for col in [
+    required_str_cols = [
         "event_id",
         "organization_id",
         "organization_type",
@@ -52,27 +52,39 @@ def load_and_clean_events(data_path: Path = DATA_PATH) -> pd.DataFrame:
         "category",
         "supplier_id",
         "event_type",
-    ]:
-        df[col] = df[col].astype(str).str.strip()
-
-    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    ]
+    # Drop rows with genuine nulls BEFORE string conversion so NaNs never become "nan"
     df = df.dropna(subset=["event_id", "date", "organization_id", "item_id", "event_type"])
 
-    # Remove duplicate event IDs keeping earliest occurrence
-    df = df.drop_duplicates(subset=["event_id"], keep="first")
+    for col in required_str_cols:
+        if col in df.columns:
+            df[col] = df[col].where(df[col].notna(), "").astype(str).str.strip()
 
-    # Handle missing or non-positive purchase values safely
+    # Reject blank identifiers and unknown event types
+    df = df[
+        (df["event_id"] != "")
+        & (df["organization_id"] != "")
+        & (df["item_id"] != "")
+        & (df["event_type"].isin(EVENT_WEIGHTS.keys()))
+    ].copy()
+
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df["reference_price_usd"] = pd.to_numeric(df["reference_price_usd"], errors="coerce")
+    df = df.dropna(subset=["date", "reference_price_usd"])
+    df = df[df["reference_price_usd"] > 0].copy()
+
+    # Handle missing or non-positive purchase quantities safely
     is_purchase = df["event_type"] == "purchase"
     df.loc[is_purchase, "quantity"] = pd.to_numeric(
         df.loc[is_purchase, "quantity"], errors="coerce"
     ).fillna(1.0)
-    df = df[~(is_purchase & (df["quantity"] <= 0))]
+    df = df[~(is_purchase & (df["quantity"] <= 0))].copy()
 
-    df["reference_price_usd"] = pd.to_numeric(df["reference_price_usd"], errors="coerce").fillna(0.0)
-    df["event_weight"] = df["event_type"].map(EVENT_WEIGHTS).fillna(1.0).astype(np.float32)
+    # Sort chronologically BEFORE deduplicating event_id so earliest date wins
+    df = df.sort_values(["date", "event_id"]).drop_duplicates(subset=["event_id"], keep="first")
+    df["event_weight"] = df["event_type"].map(EVENT_WEIGHTS).astype(np.float32)
 
-    df = df.sort_values(["date", "event_id"]).reset_index(drop=True)
-    return df
+    return df.reset_index(drop=True)
 
 
 def build_organizations_table(events: pd.DataFrame) -> pd.DataFrame:
@@ -98,10 +110,16 @@ def build_products_table(events: pd.DataFrame) -> pd.DataFrame:
         .reset_index(drop=True)
     )
     products["availability"] = True
-    # Structured price tier bucket for exact specification matching (approved alternatives)
-    products["price_tier"] = pd.qcut(
-        products["reference_price_usd"], q=4, labels=["economy", "standard", "premium", "specialty"]
-    ).astype(str)
+    # Structured price tier bucket for exact specification matching (handles tied/constant prices)
+    if products["reference_price_usd"].nunique() <= 1:
+        products["price_tier"] = "standard"
+    else:
+        n_bins = min(4, int(products["reference_price_usd"].nunique()))
+        tier_labels = ["economy", "standard", "premium", "specialty"][:n_bins]
+        binned = pd.qcut(products["reference_price_usd"], q=n_bins, duplicates="drop")
+        products["price_tier"] = binned.cat.rename_categories(
+            tier_labels[: len(binned.cat.categories)]
+        ).astype(str)
     return products
 
 
@@ -129,13 +147,16 @@ def split_chronologically(
     val_start: str = VAL_START_DATE,
     val_end: str = VAL_END_DATE,
     test_start: str = TEST_START_DATE,
+    test_end: str = TEST_END_DATE,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Split events strictly by time without random sampling or future leakage."""
     train = events[events["date"] <= pd.Timestamp(train_end)].copy()
     val = events[
         (events["date"] >= pd.Timestamp(val_start)) & (events["date"] <= pd.Timestamp(val_end))
     ].copy()
-    test = events[events["date"] >= pd.Timestamp(test_start)].copy()
+    test = events[
+        (events["date"] >= pd.Timestamp(test_start)) & (events["date"] <= pd.Timestamp(test_end))
+    ].copy()
     return train.reset_index(drop=True), val.reset_index(drop=True), test.reset_index(drop=True)
 
 

@@ -144,6 +144,7 @@ def find_approved_alternatives(
                 "category": row["category"],
                 "supplier_id": row["supplier_id"],
                 "reference_price_usd": float(row["reference_price_usd"]),
+                "price_tier": str(row["price_tier"]),
                 "match_reason": f"Exact category ({row['category']}) & {row['price_tier']} tier match",
             }
         )

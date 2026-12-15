@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import lightgbm as lgb
 import numpy as np
@@ -156,6 +156,14 @@ class LightGBMRankerModel:
                 item_to_idx=self.item_to_idx,
                 cutoff_date=cutoff_ts,
             )
+            # Fit a point-in-time retriever strictly on events <= cutoff_ts (zero training-window leakage)
+            window_retriever = HybridRetriever(
+                item_to_idx=self.item_to_idx,
+                idx_to_item=self.idx_to_item,
+                min_support=self.retriever.min_support,
+                top_neighbors=self.retriever.top_neighbors,
+                weights=self.retriever.weights,
+            ).fit(snap, products, popularity_helper=self.retriever.popularity_helper)
 
             future = events[(events["date"] >= label_start_ts) & (events["date"] <= label_end_ts)].copy()
             future["rel"] = future["event_type"].map(LGBM_RELEVANCE_LABELS).fillna(0).astype(int)
@@ -165,7 +173,7 @@ class LightGBMRankerModel:
             )
 
             for org_id, org_idx in self.org_to_idx.items():
-                cand_indices, ret_scores = self.retriever.retrieve_candidates(
+                cand_indices, ret_scores = window_retriever.retrieve_candidates(
                     org_idx=org_idx,
                     snapshot=snap,
                     n_candidates=self.n_candidates,
@@ -267,6 +275,7 @@ class LightGBMRankerModel:
         top_n: int = 150,
         organization_type: Optional[str] = None,
         preferred_categories: Optional[List[str]] = None,
+        eligible_items: Optional[Set[str]] = None,
     ) -> List[Tuple[str, float, Dict]]:
         assert self.ranker is not None
 
@@ -277,7 +286,10 @@ class LightGBMRankerModel:
             organization_type=organization_type,
             preferred_categories=preferred_categories,
             products=products,
+            eligible_items=eligible_items,
         )
+        if len(cand_indices) == 0:
+            return []
         feats = extract_candidate_features(
             org_idx=org_idx,
             org_meta=org_meta,

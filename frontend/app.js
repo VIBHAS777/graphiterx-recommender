@@ -1,6 +1,6 @@
 const state = {
   org: null,
-  activeModel: "approach_a_lgbm",
+  activeModel: localStorage.getItem("grx_active_model") || "approach_a_lgbm",
   category: "All",
   searchQuery: "",
   view: "home", // home | product | search | orders
@@ -8,7 +8,13 @@ const state = {
   anchorItemId: null,
   cart: {}, // item_id -> { item, qty }
   metadata: { categories: [], suppliers: [], models: {}, next_suggested_org_id: "O0501" },
-  policy: { blocked_suppliers: [] },
+  policy: {
+    blocked_suppliers: [],
+    restricted_categories: [],
+    out_of_stock_items: [],
+    max_unit_price_usd: null,
+    allowed_suppliers_only: null,
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -237,9 +243,11 @@ async function loadHome() {
       <h2>Recommended for your facility</h2>
       <span class="section-sub">Ranked for your procurement history &amp; contract rules</span>
     </div>
-    <div class="product-grid" id="grid-recommended">
-      ${data.recommended_for_you.map((i) => productCardHTML(i, { showReason: true })).join("")}
-    </div>
+    ${
+      data.recommended_for_you.length
+        ? `<div class="product-grid" id="grid-recommended">${data.recommended_for_you.map((i) => productCardHTML(i, { showReason: true })).join("")}</div>`
+        : `<div class="pdp-panel"><p class="muted" style="margin:0;">No eligible products match the current category and procurement contract rules (${data.eligible_catalogue_count} eligible SKUs). Adjust category filters or contract settings (⚙) to view supplies.</p></div>`
+    }
   `;
 
   if (data.buy_again.length > 0) {
@@ -362,8 +370,8 @@ async function openProductDetail(itemId, fromSearch = false) {
     </div>
 
     <div class="section-header">
-      <h2>Customers who bought this also bought</h2>
-      <span class="section-sub">Co-purchased &amp; related supplies</span>
+      <h2>Related &amp; frequently co-viewed supplies</h2>
+      <span class="section-sub">Similar contract-eligible supplies based on interactions &amp; specifications</span>
     </div>
     <div class="product-grid">
       ${data.related_products.map((i) => productCardHTML(i, { showReason: false })).join("")}
@@ -654,22 +662,40 @@ $("place-order-btn").addEventListener("click", async () => {
   loadHome();
 });
 
-$("nav-signout").addEventListener("click", () => {
+$("nav-signout").addEventListener("click", async () => {
   localStorage.removeItem("grx_org_id");
   state.org = null;
   state.cart = {};
+  try {
+    state.metadata = await api("/metadata");
+    $("reg-org-id").value = state.metadata.next_suggested_org_id || "O0501";
+  } catch {
+    // ignore refresh failure
+  }
   showAuthView();
 });
 
-$("nav-settings").addEventListener("click", () => {
+$("nav-settings").addEventListener("click", async () => {
+  try {
+    state.policy = await api("/rules");
+  } catch {
+    // keep current state.policy
+  }
   renderSupplierCheckboxes();
   $("settings-modal").classList.remove("hidden");
 });
 $("close-settings").addEventListener("click", () => $("settings-modal").classList.add("hidden"));
 
 $("reset-policy-btn").addEventListener("click", async () => {
-  await api("/rules", { method: "PUT", body: JSON.stringify({ blocked_suppliers: [] }) });
-  state.policy = { blocked_suppliers: [] };
+  const emptyPolicy = {
+    blocked_suppliers: [],
+    restricted_categories: [],
+    out_of_stock_items: [],
+    max_unit_price_usd: null,
+    allowed_suppliers_only: null,
+  };
+  await api("/rules", { method: "PUT", body: JSON.stringify(emptyPolicy) });
+  state.policy = emptyPolicy;
   renderSupplierCheckboxes();
   $("settings-modal").classList.add("hidden");
   showToast("Contract rules reset.");
@@ -678,12 +704,17 @@ $("reset-policy-btn").addEventListener("click", async () => {
 
 $("save-settings-btn").addEventListener("click", async () => {
   state.activeModel = $("model-select").value;
+  localStorage.setItem("grx_active_model", state.activeModel);
   const blocked = Array.from(document.querySelectorAll("input[name='blk-sup']:checked")).map((c) => c.value);
+  const updatedPolicy = {
+    ...state.policy,
+    blocked_suppliers: blocked,
+  };
   await api("/rules", {
     method: "PUT",
-    body: JSON.stringify({ blocked_suppliers: blocked }),
+    body: JSON.stringify(updatedPolicy),
   });
-  state.policy = { blocked_suppliers: blocked };
+  state.policy = updatedPolicy;
   $("settings-modal").classList.add("hidden");
   showToast("Updated engine & contract rules.");
   loadHome();

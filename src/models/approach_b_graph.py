@@ -215,7 +215,9 @@ class LightGCNRecommender:
         if org_idx is None:
             return snapshot.item_popularity.copy()
 
-        graph_scores = self.org_embeddings[org_idx] @ self.item_embeddings.T
+        graph_scores = (
+            self.org_embeddings[org_idx].astype(np.float64) @ self.item_embeddings.T.astype(np.float64)
+        ).astype(np.float32)
         # Min-max normalize graph scores
         mn, mx = float(graph_scores.min()), float(graph_scores.max())
         if mx - mn > 1e-8:
@@ -236,9 +238,19 @@ class LightGCNRecommender:
         org_idx: Optional[int],
         snapshot: HistorySnapshot,
         top_n: int = 150,
+        eligible_items: Optional[Set[str]] = None,
     ) -> List[Tuple[str, float, Dict]]:
         scores = self.score_for_org(org_idx, snapshot)
-        top_indices = np.argsort(-scores)[:top_n]
+        if eligible_items is not None:
+            if not eligible_items:
+                return []
+            pool = np.array(
+                [i for i in range(self.n_items) if self.idx_to_item[i] in eligible_items],
+                dtype=np.int64,
+            )
+            top_indices = pool[np.argsort(-scores[pool])[:top_n]]
+        else:
+            top_indices = np.argsort(-scores)[:top_n]
         return [
             (
                 self.idx_to_item[int(idx)],
@@ -492,7 +504,7 @@ class TwoTowerRecommender:
             f_t = torch.tensor(org_feat, dtype=torch.float32).unsqueeze(0)
             u_vec = self.module.encode_org(u_t, f_t).cpu().numpy().ravel()
 
-        scores = (self.item_vectors @ u_vec).astype(np.float32)
+        scores = (self.item_vectors.astype(np.float64) @ u_vec.astype(np.float64)).astype(np.float32)
         mn, mx = float(scores.min()), float(scores.max())
         if mx - mn > 1e-8:
             scores = (scores - mn) / (mx - mn)
@@ -503,9 +515,19 @@ class TwoTowerRecommender:
         org_idx: Optional[int],
         snapshot: HistorySnapshot,
         top_n: int = 150,
+        eligible_items: Optional[Set[str]] = None,
     ) -> List[Tuple[str, float, Dict]]:
         scores = self.score_for_org(org_idx, snapshot)
-        top_indices = np.argsort(-scores)[:top_n]
+        if eligible_items is not None:
+            if not eligible_items:
+                return []
+            pool = np.array(
+                [i for i in range(self.n_items) if self.idx_to_item[i] in eligible_items],
+                dtype=np.int64,
+            )
+            top_indices = pool[np.argsort(-scores[pool])[:top_n]]
+        else:
+            top_indices = np.argsort(-scores)[:top_n]
         return [
             (
                 self.idx_to_item[int(idx)],

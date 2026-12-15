@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -172,7 +172,9 @@ class HybridRetriever:
         p_norm = float(np.linalg.norm(profile))
         if p_norm > 1e-8:
             profile /= p_norm
-        content_raw = (self.content_matrix @ profile).astype(np.float32)
+        content_raw = (
+            self.content_matrix.astype(np.float64) @ profile.astype(np.float64)
+        ).astype(np.float32)
 
         cf_norm = _minmax_norm(cf_raw)
         content_norm = _minmax_norm(content_raw)
@@ -200,7 +202,9 @@ class HybridRetriever:
             return {"cf": zeros, "content": zeros, "recency": zeros, "combined": zeros}
 
         cf_raw = np.asarray(self.cf_sim.getrow(anchor_idx).todense()).ravel().astype(np.float32)
-        content_raw = (self.content_matrix @ self.content_matrix[anchor_idx]).astype(np.float32)
+        content_raw = (
+            self.content_matrix.astype(np.float64) @ self.content_matrix[anchor_idx].astype(np.float64)
+        ).astype(np.float32)
         cf_norm = _minmax_norm(cf_raw)
         content_norm = _minmax_norm(content_raw)
         combined = (0.6 * cf_norm + 0.4 * content_norm).astype(np.float32)
@@ -220,6 +224,7 @@ class HybridRetriever:
         organization_type: Optional[str] = None,
         preferred_categories: Optional[List[str]] = None,
         products: Optional[pd.DataFrame] = None,
+        eligible_items: Optional[Set[str]] = None,
     ) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
         """Generate candidate item indices and component scores for downstream ranking."""
         scores = self.score_for_org(
@@ -229,11 +234,21 @@ class HybridRetriever:
             preferred_categories=preferred_categories,
             products=products,
         )
-        per_source = max(40, n_candidates // 2)
-        cf_top = np.argsort(-scores["cf"])[:per_source]
-        content_top = np.argsort(-scores["content"])[:per_source]
-        pop_top = np.argsort(-snapshot.item_popularity)[:40]
-        combined_top = np.argsort(-scores["combined"])[:n_candidates]
+        if eligible_items is not None:
+            if not eligible_items:
+                return np.array([], dtype=np.int64), scores
+            pool = np.array(
+                [i for i in range(self.n_items) if self.idx_to_item[i] in eligible_items],
+                dtype=np.int64,
+            )
+        else:
+            pool = np.arange(self.n_items, dtype=np.int64)
+
+        per_source = min(len(pool), max(40, n_candidates // 2))
+        cf_top = pool[np.argsort(-scores["cf"][pool])[:per_source]]
+        content_top = pool[np.argsort(-scores["content"][pool])[:per_source]]
+        pop_top = pool[np.argsort(-snapshot.item_popularity[pool])[: min(len(pool), 40)]]
+        combined_top = pool[np.argsort(-scores["combined"][pool])[: min(len(pool), n_candidates)]]
 
         cand_set = np.unique(np.concatenate([combined_top, cf_top, content_top, pop_top]))
         # Trim to n_candidates ordered by combined score
@@ -249,6 +264,7 @@ class HybridRetriever:
         organization_type: Optional[str] = None,
         preferred_categories: Optional[List[str]] = None,
         products: Optional[pd.DataFrame] = None,
+        eligible_items: Optional[Set[str]] = None,
     ) -> List[Tuple[str, float, Dict]]:
         if anchor_item_id:
             scores = self.score_for_anchor_item(anchor_item_id)
@@ -262,7 +278,20 @@ class HybridRetriever:
             )
 
         combined = scores["combined"]
-        top_indices = np.argsort(-combined)[:top_n]
+        if eligible_items is not None:
+            if not eligible_items:
+                return []
+            pool = np.array(
+                [
+                    i
+                    for i in range(self.n_items)
+                    if self.idx_to_item[i] in eligible_items and self.idx_to_item[i] != anchor_item_id
+                ],
+                dtype=np.int64,
+            )
+            top_indices = pool[np.argsort(-combined[pool])[:top_n]]
+        else:
+            top_indices = np.argsort(-combined)[:top_n]
         results = []
         for idx in top_indices:
             i = int(idx)

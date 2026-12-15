@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -60,14 +60,24 @@ class PopularityRecommender:
         preferred_categories: Optional[List[str]] = None,
         products: Optional[pd.DataFrame] = None,
         top_n: int = 100,
+        eligible_items: Optional[Set[str]] = None,
     ) -> List[Tuple[str, float, Dict]]:
         scores = self.score_all(snapshot, organization_type, preferred_categories, products)
-        top_indices = np.argsort(-scores)[:top_n]
+        if eligible_items is not None:
+            if not eligible_items:
+                return []
+            mask = np.array(
+                [self.idx_to_item[i] in eligible_items for i in range(self.n_items)], dtype=bool
+            )
+            eligible_idx = np.flatnonzero(mask)
+            order = eligible_idx[np.argsort(-scores[eligible_idx])[:top_n]]
+        else:
+            order = np.argsort(-scores)[:top_n]
         return [
             (
                 self.idx_to_item[int(idx)],
                 float(scores[idx]),
                 {"source": "popularity", "popularity_score": float(scores[idx])},
             )
-            for idx in top_indices
+            for idx in order
         ]

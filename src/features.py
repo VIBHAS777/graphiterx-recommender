@@ -185,8 +185,12 @@ def build_history_snapshot(
     if item_popularity.max() > 0:
         item_popularity = item_popularity / item_popularity.max()
 
-    # Recent items per org (sorted by recency then weight, top 30 unique items)
-    hist_sorted = hist.sort_values(["org_idx", "days_ago", "decayed_w"], ascending=[True, True, False])
+    # Recent items per org (sorted by recency, newest sequence position, then weight; top 30 unique items)
+    hist["_seq_pos"] = np.arange(len(hist), dtype=np.int64)
+    hist_sorted = hist.sort_values(
+        ["org_idx", "days_ago", "_seq_pos", "decayed_w"],
+        ascending=[True, True, False, False],
+    )
     hist_unique = hist_sorted.drop_duplicates(subset=["org_idx", "item_idx"], keep="first")
     org_recent_items: Dict[int, List[Tuple[int, float, float]]] = {}
     for row in hist_unique.itertuples(index=False):
