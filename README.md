@@ -1,6 +1,8 @@
 # GraphiteRx — Three-Generation Recommendation System
 
-Prototype implementation and testing workbench for the GraphiteRx Technical Design Playbook (Approaches A, B, and C), excluding Section 7 (computational optimization/compression) as requested.
+**Live Deployment:** https://graphiterx-web-production.up.railway.app
+
+Prototype implementation and marketplace web UI for the GraphiteRx Technical Design Playbook (Approaches A, B, and C), excluding Section 7 (computational optimization/compression) as requested.
 
 ## Architecture Implemented
 
@@ -19,9 +21,9 @@ Prototype implementation and testing workbench for the GraphiteRx Technical Desi
   - **Approach B2 — Two-Tower Retrieval** (`approach_b_graph.py`): Dual neural encoders over organization metadata/affinities and product attributes.
   - **Approach C — OneRec Generative Recommender** (`approach_c_gen.py`): 3-level Residual K-Means + collision-resolved 4-token Semantic Product IDs with a Prefix Trie and an encoder-decoder Transformer decoded via constrained beam search.
 - **Serving Pipeline, Persistence & API (`src/pipeline.py`, `src/storage.py`, `api/main.py`)**:
-  - FastAPI REST endpoints (`/recommend`, `/events`, `/feedback`, `/rules`, `/impressions`, `/benchmark`, `/health`) backed by SQLite (`data/runtime.db`) for live interaction logging and continuous personalization.
-- **Interactive Testing UI (`ui/app.py`)**:
-  - Streamlit workbench for side-by-side model comparison, cold-start simulation, product-anchor vs dashboard testing, live business rules testing, real-time event injection, benchmark charts, semantic ID exploration, and audit logs.
+  - FastAPI REST endpoints (`/auth/login`, `/auth/register`, `/storefront/{id}`, `/product/{id}`, `/catalog`, `/checkout`, `/orders/{id}`, `/recommend`, `/events`, `/feedback`, `/rules`, `/impressions`, `/benchmark`, `/health`) backed by SQLite (`data/runtime.db`) for live interaction logging and continuous personalization.
+- **GraphiteRx Marketplace Web UI (`frontend/`, `ui/app.py`)**:
+  - Bespoke GraphiteRx procurement marketplace UI (`frontend/index.html`, `frontend/styles.css`, `frontend/app.js`) served directly at `/` by FastAPI, supporting existing and newly registered facility sign-in, personalized homepage recommendations, live search, product detail pages (with separate approved alternatives), cart/checkout, order history, and real-time personalization.
 
 ## Running Locally
 
@@ -29,15 +31,11 @@ Prototype implementation and testing workbench for the GraphiteRx Technical Desi
    ```bash
    python3 -m src.train_all
    ```
-2. **Launch Streamlit Testing UI**:
-   ```bash
-   streamlit run ui/app.py
-   ```
-3. **Launch FastAPI Backend** (optional REST testing at `http://localhost:8000/docs`):
+2. **Launch GraphiteRx Marketplace UI & FastAPI Backend** (`http://localhost:8000`, API docs at `http://localhost:8000/docs`):
    ```bash
    uvicorn api.main:app --reload --port 8000
    ```
-4. **Run Automated Tests**:
+3. **Run Automated Tests**:
    ```bash
-   pytest -v
+   python3 -m pytest -v
    ```
